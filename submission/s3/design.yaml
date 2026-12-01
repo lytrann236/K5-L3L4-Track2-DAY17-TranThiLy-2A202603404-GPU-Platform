@@ -1,0 +1,57 @@
+# Section 3 · machine-readable half of the design. DESIGN.md explains WHY.
+app:
+  name: "LogiX-VN parcel classifier · 100 sorting stations"
+  one_line: "Camera at each sorting conveyor sends a 32x32 crop of every parcel; ResNet-18 (from S1) returns the parcel class so the diverter can push it to the right chute."
+load:
+  peak_rps: 800        # 100 stations x 2 lines x 4 parcels/s at peak
+  peak_to_avg: 3       # evening peak before the night line-haul vs the rest of the day
+  slo_p95_ms: 200      # the diverter is ~1 m after the camera at ~2 m/s: 500 ms budget, keep 300 ms for network + actuation
+  assumption_why: "Today 1 station (pilot) -> 100 stations (100x). Each station has 2 conveyor lines; a line moves ~4 parcels/s at peak (one parcel every ~0.5 m at 2 m/s). Peak is 3x the daily average because most parcels are sorted in the 17:00-22:00 window before trucks leave."
+tiers:
+  - name: ingest-preprocess
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 200     # 4 worker processes x ~60 img/s (JPEG decode + crop, assumed) x S(4)=3.32 from S2 scaling / 4 -> ~200
+    target_util: 0.7
+    replicas_peak: 6         # ceil(800 * 1.0 / (200 * 0.7)) = ceil(5.71)
+    replicas_min: 2
+    latency_s: 0.025
+    in_flight: 20            # L = 800 * 0.025
+    cold_start_s: 8
+    scale_signal: queue_depth
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: classifier
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 6000    # S1: X_gpu = 24,747 img/s at batch 256; with the SLO we cap batches at 32 / 10 ms wait -> derate to ~1/4
+    target_util: 0.6
+    replicas_peak: 1         # ceil(800 / (6000 * 0.6)) = ceil(0.22)
+    replicas_min: 1          # never scale to zero: lambda * T_cold(pod) = 800 * 60 s = 48,000 parcels would pile up
+    latency_s: 0.02          # <= 10 ms batching wait + p95 8.5 ms (S1, batch 256 fp16)
+    in_flight: 16            # L = 800 * 0.02
+    cold_start_s: 60         # pod: image pull + CUDA init + load; model part alone is T_cold = 0.20 s (S1)
+    scale_signal: concurrency
+    gpu: {type: T4, per_replica: 1, sharing: time-slicing}
+evidence:
+  from_s1: {X_gpu_img_s: 24747.32976302037, T_cold_s: 0.20355474099960702}
+  from_s2: {queue_policy_p95_wait_s: 0, cpu_policy_p95_wait_s: 135}
+cost:
+  gpu_hour_usd: 0.526            # AWS g4dn.xlarge on-demand (1x T4), assumption
+  gpu_hours_per_day_min: 24      # 1 classifier replica always on
+  gpu_hours_per_day_peak: 24     # still 1 replica at peak (0.22 of one T4 needed)
+  usd_per_1k_requests: 0.00055   # 24 x 0.526 = 12.62 USD/day / (800/3 rps x 86,400 s = 23.0M req/day) x 1000
+failure_modes:
+  - what: "Conveyor restarts after a jam and releases a burst of parcels (several minutes of backlog in seconds)"
+    detect: "queue depth of ingest > 2 x normal (lambda x W) for 10 s, or p95 end-to-end > 200 ms"
+    respond: "KEDA scales ingest-preprocess on queue depth (not CPU, see S2: CPU policy p95 135 s); parcels that miss the 200 ms window go to the manual-check chute instead of a wrong chute"
+  - what: "New parcel packaging / lighting change at one station makes the model unsure (data drift)"
+    detect: "per-station share of predictions with softmax max < 0.5 rises above 10% over 15 min"
+    respond: "route low-confidence parcels of that station to manual sort, alert the station, collect the images for retraining"
+  - what: "The only T4 node is lost (spot reclaim, driver crash, Xid error)"
+    detect: "classifier ready replicas = 0, or readinessProbe failing / 5xx rate > 1%"
+    respond: "fallback Deployment of the fp32 model on CPU nodes keeps a reduced rate while a new GPU pod starts (~60 s); stations divert everything to manual chute if both fail"
+  - what: "A camera sends black or corrupted frames"
+    detect: "per-station rate of decode errors or near-constant images > 5%"
+    respond: "mark the station degraded, send its parcels to manual check, page maintenance"

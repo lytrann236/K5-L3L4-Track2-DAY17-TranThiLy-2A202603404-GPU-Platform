@@ -1,0 +1,46 @@
+# CPU tier: receive camera crops, decode + crop with 4 worker processes (S2: ~4 processes is the knee on 4 P-cores)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest-preprocess
+  namespace: logix
+  labels: {app: ingest-preprocess}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: ingest-preprocess}
+  template:
+    metadata:
+      labels: {app: ingest-preprocess}
+    spec:
+      containers:
+        - name: ingest
+          image: registry.example.com/logix/ingest:v1
+          env:
+            - {name: WORKER_PROCESSES, value: "4"}
+            - {name: CLASSIFIER_URL, value: "http://classifier.logix.svc"}
+          resources:
+            requests: {cpu: "4", memory: 2Gi}
+            limits: {cpu: "4", memory: 3Gi}
+          readinessProbe:        # ready once workers are spawned and the classifier answers
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 5
+---
+# Scale on queue depth, not CPU (S2: CPU policy never scaled an IO-heavy queue, p95 wait 135 s)
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ingest-preprocess
+  namespace: logix
+spec:
+  scaleTargetRef: {name: ingest-preprocess}
+  minReplicaCount: 2
+  maxReplicaCount: 12
+  pollingInterval: 5
+  cooldownPeriod: 60             # do not scale down on a short dip, cold start costs ~8 s
+  triggers:
+    - type: redis
+      metadata:
+        address: redis.logix.svc:6379
+        listName: parcels:incoming
+        listLength: "20"           # ~ in_flight per replica target (L = lambda x W)
