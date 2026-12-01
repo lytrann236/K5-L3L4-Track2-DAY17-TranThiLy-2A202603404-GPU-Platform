@@ -1,0 +1,16 @@
+n_workers: 8
+w1_route_cost:
+  threads: 1.0
+  processes: 6.0
+  async: 1.0
+  why: "Route cost là tính toán Python thuần nên threads bị giới hạn bởi GIL, processes có thể chạy song song trên nhiều lõi CPU nhưng chịu overhead tạo process và truyền dữ liệu, còn async không hiệu quả vì không có I/O để chờ."
+w2_checksum:
+  threads: 5.0
+  processes: 6.0
+  async: 1.0
+  why: "Checksum sử dụng hashlib thực hiện hashing bằng C và có thể nhả GIL khi băm dữ liệu đủ lớn nên threads có thể tận dụng nhiều lõi CPU, processes cũng chạy song song nhưng chịu overhead truyền dữ liệu, còn async không hiệu quả vì hashing là công việc tính toán đồng bộ."
+w3_remote_call:
+  threads: 6.0
+  processes: 1.2
+  async: 8.0
+  why: "Remote call chủ yếu chờ I/O mạng nên threads có thể xử lý nhiều request trong lúc chờ mà không bị GIL cản trở, processes cũng có thể chờ song song nhưng tốn overhead khởi tạo và quản lý process, còn async hiệu quả vì event loop quản lý nhiều request đồng thời mà không cần tạo thread hoặc process riêng."
