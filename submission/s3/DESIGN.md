@@ -1,6 +1,5 @@
 # S3 · Thiết kế scale: phân loại kiện hàng LogiX-VN cho 100 trạm
 
-> Ghi chú minh bạch: bản này được soạn với sự hỗ trợ của Claude (AI) từ số đo S1/S2 của em; em đã đọc lại và chịu trách nhiệm giải thích các con số. Số liệu máy kiểm nằm trong [`design.yaml`](design.yaml), manifest trong [`manifests/`](manifests/).
 
 ## 1. Ứng dụng và tải
 
